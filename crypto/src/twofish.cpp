@@ -188,12 +188,66 @@ void twofish::set_key(std::span<const std::uint8_t> key) {
   key_set_ = true;
 }
 
-bytes twofish::encrypt_block(std::span<const std::uint8_t>) const {
-  throw std::logic_error("twofish: encryption is not implemented yet");
+bytes twofish::encrypt_block(std::span<const std::uint8_t> block) const {
+  if (!key_set_) {
+    throw std::logic_error("twofish: key has not been set");
+  }
+  if (block.size() != 16) {
+    throw std::invalid_argument("twofish: block must contain exactly 16 bytes");
+  }
+
+  std::array<u32, 4> r{};
+  for (std::size_t i = 0; i < 4; ++i) {
+    r[i] = load_le(block.data() + 4 * i) ^ round_keys_[i];
+  }
+
+  for (std::size_t round = 0; round < 16; ++round) {
+    const u32 t0 = g_function(r[0], sbox_keys_, key_words_);
+    const u32 t1 = g_function(rotl32(r[1], 8), sbox_keys_, key_words_);
+    const u32 f0 = t0 + t1 + round_keys_[2 * round + 8];
+    const u32 f1 = t0 + 2 * t1 + round_keys_[2 * round + 9];
+
+    r = {rotr32(r[2] ^ f0, 1), rotl32(r[3], 1) ^ f1, r[0], r[1]};
+  }
+
+  bytes result(16);
+  const std::array<u32, 4> c{r[2] ^ round_keys_[4], r[3] ^ round_keys_[5],
+                             r[0] ^ round_keys_[6], r[1] ^ round_keys_[7]};
+  for (std::size_t i = 0; i < 4; ++i) {
+    store_le(result.data() + 4 * i, c[i]);
+  }
+  return result;
 }
 
-bytes twofish::decrypt_block(std::span<const std::uint8_t>) const {
-  throw std::logic_error("twofish: decryption is not implemented yet");
+bytes twofish::decrypt_block(std::span<const std::uint8_t> block) const {
+  if (!key_set_) {
+    throw std::logic_error("twofish: key has not been set");
+  }
+  if (block.size() != 16) {
+    throw std::invalid_argument("twofish: block must contain exactly 16 bytes");
+  }
+
+  const std::array<u32, 4> c{load_le(block.data()) ^ round_keys_[4],
+                             load_le(block.data() + 4) ^ round_keys_[5],
+                             load_le(block.data() + 8) ^ round_keys_[6],
+                             load_le(block.data() + 12) ^ round_keys_[7]};
+
+  std::array<u32, 4> r{c[2], c[3], c[0], c[1]};
+
+  for (int round = 15; round >= 0; --round) {
+    const u32 t0 = g_function(r[2], sbox_keys_, key_words_);
+    const u32 t1 = g_function(rotl32(r[3], 8), sbox_keys_, key_words_);
+    const u32 f0 = t0 + t1 + round_keys_[2 * round + 8];
+    const u32 f1 = t0 + 2 * t1 + round_keys_[2 * round + 9];
+
+    r = {r[2], r[3], rotl32(r[0], 1) ^ f0, rotr32(r[1] ^ f1, 1)};
+  }
+
+  bytes result(16);
+  for (std::size_t i = 0; i < 4; ++i) {
+    store_le(result.data() + 4 * i, r[i] ^ round_keys_[i]);
+  }
+  return result;
 }
 
 } // namespace crypto
