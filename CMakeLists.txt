@@ -10,6 +10,10 @@ if(NOT MSVC)
     add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
 
+find_package(Boost REQUIRED)
+find_package(Threads REQUIRED)
+find_package(nlohmann_json REQUIRED)
+
 add_subdirectory(crypto)
 add_subdirectory(server)
 add_subdirectory(client)
