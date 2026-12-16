@@ -1,0 +1,21 @@
+#pragma once
+
+#include <string>
+
+#include "crypto/cipher_context.hpp"
+
+namespace client {
+
+struct encryption_settings {
+  crypto::algorithm algorithm = crypto::algorithm::serpent;
+  std::size_t key_size = 32;
+  crypto::mode_kind mode = crypto::mode_kind::cbc;
+  crypto::padding_kind padding = crypto::padding_kind::pkcs7;
+};
+
+crypto::bytes encrypt_file(const crypto::bytes &plain, const std::string &key,
+                           const encryption_settings &settings);
+
+crypto::bytes decrypt_file(const crypto::bytes &packed, const std::string &key);
+
+} // namespace client
