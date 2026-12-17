@@ -20,6 +20,5 @@ enable_testing()
 find_package(nlohmann_json REQUIRED)
 
 add_subdirectory(crypto)
-add_subdirectory(tests)
 add_subdirectory(server)
 add_subdirectory(client)

@@ -1,3 +1,4 @@
+#include <filesystem>
 #include <iostream>
 
 #include <GLFW/glfw3.h>
@@ -15,7 +16,7 @@ int main() {
   glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
   glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
   GLFWwindow *window =
-      glfwCreateWindow(800, 500, "Crypto storage", nullptr, nullptr);
+      glfwCreateWindow(960, 680, "Защищённое хранилище", nullptr, nullptr);
   if (!window) {
     std::cerr << "cannot create window\n";
     glfwTerminate();
@@ -25,7 +26,28 @@ int main() {
   glfwSwapInterval(1);
 
   ImGui::CreateContext();
-  ImGui::GetIO().IniFilename = nullptr;
+  ImGuiIO &io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+
+  const char *fonts[] = {
+      "/usr/share/fonts/TTF/DejaVuSans.ttf",
+      "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+      "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+      "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+      "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+      "C:/Windows/Fonts/arial.ttf"};
+  bool font_loaded = false;
+  for (const char *font : fonts) {
+    if (std::filesystem::exists(font)) {
+      io.Fonts->AddFontFromFileTTF(font, 18.0f, nullptr,
+                                   io.Fonts->GetGlyphRangesCyrillic());
+      font_loaded = true;
+      break;
+    }
+  }
+  if (!font_loaded) {
+    std::cerr << "no font with Cyrillic glyphs found, install ttf-dejavu\n";
+  }
   ImGui_ImplGlfw_InitForOpenGL(window, true);
   ImGui_ImplOpenGL3_Init("#version 130");
 

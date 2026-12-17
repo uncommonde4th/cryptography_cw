@@ -63,8 +63,13 @@ std::string api_client::send(http::verb method, const std::string &target,
                      response = std::move(result);
                  });
   context.run();
-  if (failure)
-    std::rethrow_exception(failure);
+  if (failure) {
+    try {
+      std::rethrow_exception(failure);
+    } catch (const boost::system::system_error &e) {
+      throw std::runtime_error("Нет связи с сервером: " + e.code().message());
+    }
+  }
 
   if (http::to_status_class(response.result()) !=
       http::status_class::successful) {

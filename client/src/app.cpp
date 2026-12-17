@@ -1,16 +1,77 @@
 #include "app.hpp"
 
 #include <chrono>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
 
 #include <imgui.h>
+#include <misc/cpp/imgui_stdlib.h>
+
+#include "file_crypto.hpp"
 
 namespace client {
 
-app::app() : api_("127.0.0.1", "8080") {}
+namespace {
 
-void app::run(std::function<completion()> task) {
-  status_ = "Working...";
+constexpr std::uintmax_t max_file_size = 60 * 1024 * 1024;
+
+const char *const algorithms[] = {"Serpent", "Twofish"};
+const char *const key_sizes[] = {"128 бит", "192 бита", "256 бит"};
+const char *const modes[] = {"ECB", "CBC", "PCBC",        "CFB",
+                             "OFB", "CTR", "Random Delta"};
+const char *const paddings[] = {"Zeros", "ANSI X.923", "PKCS7", "ISO 10126"};
+
+template <std::size_t size>
+void combo(const char *label, int &value, const char *const (&items)[size]) {
+  ImGui::Combo(label, &value, items, static_cast<int>(size));
+}
+
+crypto::bytes read_file(const std::filesystem::path &path) {
+  std::error_code error;
+  if (!std::filesystem::is_regular_file(path, error)) {
+    throw std::runtime_error("Файл не найден: " + path.string());
+  }
+  if (std::filesystem::file_size(path, error) > max_file_size) {
+    throw std::runtime_error("Файл слишком большой, максимум 60 МБ");
+  }
+  std::ifstream in(path, std::ios::binary);
+  if (!in) {
+    throw std::runtime_error("Не удалось открыть файл: " + path.string());
+  }
+  return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+void write_file(const std::filesystem::path &path, const crypto::bytes &data) {
+  std::ofstream out(path, std::ios::binary);
+  out.write(reinterpret_cast<const char *>(data.data()),
+            static_cast<std::streamsize>(data.size()));
+  out.close();
+  if (!out) {
+    throw std::runtime_error("Не удалось записать файл: " + path.string());
+  }
+}
+
+std::string home_directory() {
+  const char *home = std::getenv("HOME");
+  return home ? home : ".";
+}
+
+} // namespace
+
+app::app()
+    : api_("127.0.0.1", "8080"), upload_path_(home_directory()),
+      download_directory_(home_directory()) {}
+
+void app::run(const std::string &message, std::function<completion()> task) {
+  status_ = message;
+  status_is_error_ = false;
   pending_ = std::async(std::launch::async, std::move(task));
+}
+
+void app::fail(const std::string &message) {
+  status_ = message;
+  status_is_error_ = true;
 }
 
 void app::poll() {
@@ -18,18 +79,117 @@ void app::poll() {
       pending_.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
     return;
   try {
-    status_.clear();
     pending_.get()();
   } catch (const std::exception &e) {
-    status_ = e.what();
+    fail(e.what());
   }
 }
 
-void app::refresh() {
-  run([this]() -> completion {
+void app::refresh(const std::string &done) {
+  run("Обновление списка...", [this, done]() -> completion {
     auto files = api_.list_files();
-    return [this, files] { files_ = files; };
+    return [this, files, done] {
+      files_ = files;
+      status_ = done;
+    };
   });
+}
+
+void app::sign_in() {
+  if (login_.empty() || password_.empty()) {
+    fail("Введите логин и пароль");
+    return;
+  }
+  run("Вход...", [this, login = login_, password = password_]() -> completion {
+    api_.log_in(login, password);
+    return [this, login] {
+      current_login_ = login;
+      password_.clear();
+      authorized_ = true;
+      refresh();
+    };
+  });
+}
+
+void app::sign_up() {
+  if (login_.empty() || password_.empty()) {
+    fail("Введите логин и пароль");
+    return;
+  }
+  run("Регистрация...",
+      [this, login = login_, password = password_]() -> completion {
+        api_.register_user(login, password);
+        return
+            [this] { status_ = "Регистрация прошла успешно, теперь войдите"; };
+      });
+}
+
+void app::sign_out() {
+  api_.log_out();
+  files_.clear();
+  selected_.reset();
+  upload_key_.clear();
+  download_key_.clear();
+  status_.clear();
+  authorized_ = false;
+}
+
+void app::start_upload() {
+  if (upload_path_.empty()) {
+    fail("Выберите файл для загрузки");
+    return;
+  }
+  if (upload_key_.empty()) {
+    fail("Введите ключ шифрования");
+    return;
+  }
+
+  encryption_settings settings;
+  settings.algorithm = static_cast<crypto::algorithm>(algorithm_);
+  settings.key_size = 16 + 8 * static_cast<std::size_t>(key_size_);
+  settings.mode = static_cast<crypto::mode_kind>(mode_);
+  settings.padding = static_cast<crypto::padding_kind>(padding_);
+
+  run("Шифрование и отправка файла...",
+      [this, path = std::filesystem::path(upload_path_), key = upload_key_,
+       settings]() -> completion {
+        const auto packed = encrypt_file(read_file(path), key, settings);
+        api_.upload(path.filename().string(), packed);
+        return [this] {
+          upload_key_.clear();
+          refresh("Файл зашифрован и загружен на сервер");
+        };
+      });
+}
+
+void app::start_download() {
+  if (!selected_) {
+    return;
+  }
+  if (download_key_.empty()) {
+    fail("Введите ключ расшифрования");
+    return;
+  }
+  const std::filesystem::path directory = download_directory_;
+  std::error_code error;
+  if (!std::filesystem::is_directory(directory, error)) {
+    fail("Папка для сохранения не найдена");
+    return;
+  }
+
+  const auto target =
+      directory / std::filesystem::path(selected_->path).filename();
+  run("Скачивание и расшифровка файла...",
+      [this, id = selected_->id, target, key = download_key_]() -> completion {
+        if (std::filesystem::exists(target)) {
+          throw std::runtime_error("Файл уже существует: " + target.string());
+        }
+        write_file(target, decrypt_file(api_.download(id), key));
+        return [this, target] {
+          download_key_.clear();
+          status_ = "Файл расшифрован и сохранён: " + target.string();
+        };
+      });
 }
 
 void app::draw() {
@@ -41,62 +201,89 @@ void app::draw() {
   ImGui::Begin("main", nullptr, ImGuiWindowFlags_NoDecoration);
 
   ImGui::BeginDisabled(pending_.valid());
-  if (authorized_)
-    draw_files();
-  else
+  if (authorized_) {
+    draw_upload();
+    if (authorized_) {
+      draw_files();
+    }
+  } else {
     draw_auth();
+  }
   ImGui::EndDisabled();
 
   ImGui::Separator();
-  ImGui::TextWrapped("%s", status_.c_str());
+  if (status_is_error_) {
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.4f, 0.4f, 1.0f));
+    ImGui::TextWrapped("%s", status_.c_str());
+    ImGui::PopStyleColor();
+  } else {
+    ImGui::TextWrapped("%s", status_.c_str());
+  }
+
+  draw_dialogs();
   ImGui::End();
 }
 
 void app::draw_auth() {
-  ImGui::InputText("Login", login_, sizeof login_);
-  ImGui::InputText("Password", password_, sizeof password_,
-                   ImGuiInputTextFlags_Password);
+  ImGui::TextUnformatted("Вход в хранилище");
+  ImGui::InputText("Логин", &login_);
+  ImGui::InputText("Пароль", &password_, ImGuiInputTextFlags_Password);
 
-  if (ImGui::Button("Sign in")) {
-    run([this, login = std::string(login_),
-         password = std::string(password_)]() -> completion {
-      api_.log_in(login, password);
-      return [this] {
-        authorized_ = true;
-        password_[0] = '\0';
-        refresh();
-      };
-    });
+  if (ImGui::Button("Войти")) {
+    sign_in();
   }
   ImGui::SameLine();
-  if (ImGui::Button("Register")) {
-    run([this, login = std::string(login_),
-         password = std::string(password_)]() -> completion {
-      api_.register_user(login, password);
-      return [this] { status_ = "Registered, you can sign in now"; };
-    });
+  if (ImGui::Button("Зарегистрироваться")) {
+    sign_up();
+  }
+}
+
+void app::draw_upload() {
+  ImGui::Text("Вы вошли как %s", current_login_.c_str());
+  ImGui::SameLine();
+  if (ImGui::Button("Выйти")) {
+    sign_out();
+    return;
+  }
+
+  ImGui::SeparatorText("Загрузка файла");
+  ImGui::InputText("Файл", &upload_path_);
+  ImGui::SameLine();
+  if (ImGui::Button("Обзор...##upload")) {
+    browse_target_ = browse_target::upload_file;
+    browser_.open(file_browser::kind::file, upload_path_);
+  }
+
+  combo("Алгоритм", algorithm_, algorithms);
+  combo("Размер ключа", key_size_, key_sizes);
+  combo("Режим", mode_, modes);
+  combo("Набивка", padding_, paddings);
+  if (padding_ == 0) {
+    ImGui::TextDisabled("Zeros может обрезать нули в конце файла");
+  }
+  ImGui::InputText("Ключ", &upload_key_, ImGuiInputTextFlags_Password);
+
+  if (ImGui::Button("Зашифровать и загрузить")) {
+    start_upload();
   }
 }
 
 void app::draw_files() {
-  if (ImGui::Button("Refresh"))
+  ImGui::SeparatorText("Файлы на сервере");
+  if (ImGui::Button("Обновить")) {
     refresh();
-  ImGui::SameLine();
-  if (ImGui::Button("Sign out")) {
-    api_.log_out();
-    files_.clear();
-    status_.clear();
-    authorized_ = false;
-    return;
   }
 
   if (!ImGui::BeginTable("files", 3,
-                         ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg))
+                         ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
     return;
-  ImGui::TableSetupColumn("Path");
-  ImGui::TableSetupColumn("Size, bytes");
-  ImGui::TableSetupColumn("Actions");
+  }
+  ImGui::TableSetupColumn("Путь", ImGuiTableColumnFlags_WidthStretch);
+  ImGui::TableSetupColumn("Размер, байт", ImGuiTableColumnFlags_WidthFixed,
+                          130.0f);
+  ImGui::TableSetupColumn("Действия", ImGuiTableColumnFlags_WidthFixed, 190.0f);
   ImGui::TableHeadersRow();
+
   for (const auto &file : files_) {
     ImGui::PushID(file.id.c_str());
     ImGui::TableNextColumn();
@@ -104,15 +291,98 @@ void app::draw_files() {
     ImGui::TableNextColumn();
     ImGui::Text("%llu", static_cast<unsigned long long>(file.size));
     ImGui::TableNextColumn();
-    if (ImGui::SmallButton("Delete") && !pending_.valid()) {
-      run([this, id = file.id]() -> completion {
-        api_.remove(id);
-        return [this] { refresh(); };
-      });
+    if (ImGui::SmallButton("Скачать")) {
+      selected_ = file;
+      download_requested_ = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Удалить")) {
+      selected_ = file;
+      delete_requested_ = true;
     }
     ImGui::PopID();
   }
   ImGui::EndTable();
+}
+
+void app::draw_dialogs() {
+  draw_download_dialog();
+  draw_delete_dialog();
+
+  if (browse_target_ == browse_target::upload_file) {
+    if (const auto chosen = browser_.draw()) {
+      upload_path_ = chosen->string();
+      browse_target_ = browse_target::none;
+    }
+  }
+}
+
+void app::draw_download_dialog() {
+  if (download_requested_) {
+    ImGui::OpenPopup("Скачивание файла");
+    download_requested_ = false;
+  }
+  if (!ImGui::BeginPopupModal("Скачивание файла", nullptr,
+                              ImGuiWindowFlags_AlwaysAutoResize)) {
+    return;
+  }
+
+  const bool busy = pending_.valid();
+  ImGui::Text("Файл: %s", selected_ ? selected_->path.c_str() : "");
+  ImGui::InputText("Ключ", &download_key_, ImGuiInputTextFlags_Password);
+  ImGui::InputText("Папка", &download_directory_);
+  ImGui::SameLine();
+  if (ImGui::Button("Обзор...##download")) {
+    browse_target_ = browse_target::download_directory;
+    browser_.open(file_browser::kind::directory, download_directory_);
+  }
+
+  ImGui::BeginDisabled(busy);
+  if (ImGui::Button("Скачать и расшифровать")) {
+    start_download();
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+  if (ImGui::Button("Отмена")) {
+    ImGui::CloseCurrentPopup();
+  }
+
+  if (browse_target_ == browse_target::download_directory) {
+    if (const auto chosen = browser_.draw()) {
+      download_directory_ = chosen->string();
+      browse_target_ = browse_target::none;
+    }
+  }
+  ImGui::EndPopup();
+}
+
+void app::draw_delete_dialog() {
+  if (delete_requested_) {
+    ImGui::OpenPopup("Удаление файла");
+    delete_requested_ = false;
+  }
+  if (!ImGui::BeginPopupModal("Удаление файла", nullptr,
+                              ImGuiWindowFlags_AlwaysAutoResize)) {
+    return;
+  }
+
+  ImGui::Text("Удалить файл %s с сервера?",
+              selected_ ? selected_->path.c_str() : "");
+  ImGui::BeginDisabled(pending_.valid());
+  if (ImGui::Button("Удалить") && selected_) {
+    run("Удаление файла...", [this, id = selected_->id]() -> completion {
+      api_.remove(id);
+      return [this] { refresh("Файл удалён"); };
+    });
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+  if (ImGui::Button("Отмена")) {
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndPopup();
 }
 
 } // namespace client
