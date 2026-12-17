@@ -8,4 +8,4 @@ add_library(crypto STATIC
 )
 
 target_include_directories(crypto PUBLIC include)
-target_link_libraries(crypto PUBLIC Threads::Threads)
+target_link_libraries(crypto PUBLIC Threads::Threads PRIVATE PkgConfig::SODIUM Boost::headers)

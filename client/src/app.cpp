@@ -25,7 +25,6 @@ namespace client {
 
 namespace {
 
-constexpr std::uintmax_t max_file_size = 60 * 1024 * 1024;
 constexpr std::uint64_t max_random_delta =
     std::numeric_limits<std::uint64_t>::max();
 
@@ -250,30 +249,20 @@ void prune_stored_keys(const std::string &login,
   write_key_store(data);
 }
 
-crypto::bytes read_file(const std::filesystem::path &path) {
-  std::error_code error;
-  if (!std::filesystem::is_regular_file(path, error)) {
-    throw std::runtime_error("Файл не найден: " + path.string());
+class transfer_directory {
+public:
+  explicit transfer_directory(const std::filesystem::path &parent) {
+    auto path = (parent / ".cw-XXXXXX").string();
+    if (!mkdtemp(path.data()))
+      throw std::runtime_error("Не удалось создать временную папку");
+    root = path;
   }
-  if (std::filesystem::file_size(path, error) > max_file_size) {
-    throw std::runtime_error("Файл слишком большой, максимум 60 МБ");
+  ~transfer_directory() {
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
   }
-  std::ifstream in(path, std::ios::binary);
-  if (!in) {
-    throw std::runtime_error("Не удалось открыть файл: " + path.string());
-  }
-  return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-}
-
-void write_file(const std::filesystem::path &path, const crypto::bytes &data) {
-  std::ofstream out(path, std::ios::binary);
-  out.write(reinterpret_cast<const char *>(data.data()),
-            static_cast<std::streamsize>(data.size()));
-  out.close();
-  if (!out) {
-    throw std::runtime_error("Не удалось записать файл: " + path.string());
-  }
-}
+  std::filesystem::path root;
+};
 
 std::string home_directory() {
   const char *home = std::getenv("HOME");
@@ -400,9 +389,17 @@ void app::start_upload() {
       [this, path = std::filesystem::path(upload_path_), key = upload_key_,
        settings, save_key = store_key_on_computer_,
        login = current_login_]() -> completion {
-        const auto plain = read_file(path);
+        if (!std::filesystem::is_regular_file(path))
+          throw std::runtime_error("Выберите обычный файл");
+        transfer_directory temp(std::filesystem::temp_directory_path());
+        auto packed = temp.root / "packed";
+        std::ifstream plain(path, std::ios::binary);
+        std::ofstream output(packed, std::ios::binary);
+        output.exceptions(std::ios::failbit | std::ios::badbit);
         const auto started = std::chrono::steady_clock::now();
-        const auto packed = encrypt_file(plain, key, settings);
+        encrypt_file(plain, output, std::filesystem::file_size(path), key,
+                     settings);
+        output.close();
         const auto elapsed = std::chrono::duration<double, std::milli>(
                                  std::chrono::steady_clock::now() - started)
                                  .count();
@@ -443,13 +440,20 @@ void app::start_download() {
         if (std::filesystem::exists(target)) {
           throw std::runtime_error("Файл уже существует: " + target.string());
         }
-        const auto packed = api_.download(id);
+        transfer_directory temp(target.parent_path());
+        auto packed = temp.root / "packed";
+        api_.download(id, packed);
+        std::ifstream input(packed, std::ios::binary);
+        auto plain = temp.root / "plain";
+        std::ofstream output(plain, std::ios::binary);
+        output.exceptions(std::ios::failbit | std::ios::badbit);
         const auto started = std::chrono::steady_clock::now();
-        const auto plain = decrypt_file(packed, key);
+        decrypt_file(input, output, key);
+        output.close();
         const auto elapsed = std::chrono::duration<double, std::milli>(
                                  std::chrono::steady_clock::now() - started)
                                  .count();
-        write_file(target, plain);
+        std::filesystem::create_hard_link(plain, target);
         return [this, target, elapsed] {
           download_key_.clear();
           status_ = "Файл расшифрован и сохранён: " + target.string() +

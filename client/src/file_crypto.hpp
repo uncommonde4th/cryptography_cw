@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <iosfwd>
 #include <string>
 
 #include "crypto/cipher_context.hpp"
@@ -17,6 +18,10 @@ struct encryption_settings {
 
 std::string normalize_key_hex(const std::string &value,
                               std::size_t expected_key_size);
+
+void encrypt_file(std::istream &in, std::ostream &out, std::uint64_t size,
+                  const std::string &key, const encryption_settings &settings);
+void decrypt_file(std::istream &in, std::ostream &out, const std::string &key);
 
 crypto::bytes encrypt_file(const crypto::bytes &plain, const std::string &key,
                            const encryption_settings &settings);

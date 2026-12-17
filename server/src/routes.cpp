@@ -1,9 +1,8 @@
 #include "routes.hpp"
 
 #include <algorithm>
-#include <fstream>
 #include <iostream>
-#include <iterator>
+#include <mutex>
 
 #include <nlohmann/json.hpp>
 #include <sodium.h>
@@ -13,6 +12,8 @@
 namespace server {
 
 namespace {
+namespace fs = std::filesystem;
+std::mutex storage_mutex;
 
 using json = nlohmann::json;
 using status = http::status;
@@ -122,8 +123,6 @@ response list_files(const config &cfg, database &db, const request &req,
                                    "WHERE user_id = $1 ORDER BY name",
                                    {user})) {
     if (!std::filesystem::is_regular_file(cfg.storage / file[0])) {
-      db.query("DELETE FROM files WHERE id = $1 AND user_id = $2",
-               {file[0], user});
       continue;
     }
     files.push_back({{"id", file[0]},
@@ -133,60 +132,109 @@ response list_files(const config &cfg, database &db, const request &req,
   return reply(req, status::ok, files.dump());
 }
 
+// Resolve an interrupted commit using the durable database state.
+void reconcile(const config &cfg, const fs::path &stage) {
+  const auto id = stage.stem().string();
+  const auto path = cfg.storage / id;
+  database probe(cfg.database_url);
+  // Wait for any in-flight INSERT or DELETE after a lost COMMIT response.
+  probe.query("BEGIN");
+  probe.query("LOCK TABLE files IN SHARE MODE");
+  const bool exists =
+      !probe.query("SELECT 1 FROM files WHERE id=$1", {id}).empty();
+  probe.query("COMMIT");
+  if (stage.extension() == ".deleted" && exists)
+    fs::rename(stage, path);
+  else {
+    if (stage.extension() == ".upload" && !exists && fs::exists(path) &&
+        fs::equivalent(path, stage))
+      fs::remove(path);
+    fs::remove(stage);
+  }
+}
+
 response add_file(const config &cfg, database &db, const request &req,
-                  const std::string &user) {
+                  const std::string &user, const fs::path &upload) {
   const std::string name(req["X-File-Name"]);
-  const bool bad = name.empty() || name.size() > 255 ||
+  const bool bad = name.empty() || name == "." || name == ".." ||
+                   name.size() > 255 ||
                    name.find_first_of("/\\") != std::string::npos ||
                    std::any_of(name.begin(), name.end(),
                                [](unsigned char c) { return c < 32; });
   if (bad)
     throw api_error{status::bad_request, "invalid file name"};
 
-  const auto id = random_hex();
+  if (upload.empty())
+    return reply(req, status::ok, "{}"); // Header preflight
+  const auto id = upload.stem().string();
   const auto path = cfg.storage / id;
-  std::ofstream out(path, std::ios::binary);
-  out.write(req.body().data(), static_cast<std::streamsize>(req.body().size()));
-  out.close();
-  if (!out)
-    throw std::runtime_error("cannot write " + path.string());
-
-  const auto rows =
-      db.query("INSERT INTO files VALUES ($1, $2, $3, $4) "
-               "ON CONFLICT (user_id, name) DO NOTHING RETURNING id",
-               {id, user, name, std::to_string(req.body().size())});
-  if (rows.empty()) {
-    std::filesystem::remove(path);
+  const auto size = fs::file_size(upload);
+  db.query("BEGIN");
+  if (db.query("INSERT INTO files VALUES ($1,$2,$3,$4) ON CONFLICT "
+               "(user_id,name) DO NOTHING RETURNING id",
+               {id, user, name, std::to_string(size)})
+          .empty())
     throw api_error{status::conflict, "file already exists"};
+  // Keep the staging link until COMMIT is confirmed.
+  fs::create_hard_link(upload, path);
+  try {
+    db.query("COMMIT");
+  } catch (...) {
+    reconcile(cfg, upload);
+    throw;
   }
+  std::error_code ec;
+  fs::remove(upload, ec);
+  if (ec)
+    std::cerr << "Deferred cleanup " << upload << ": " << ec.message() << '\n';
   return reply(req, status::created, json{{"id", id}}.dump());
 }
 
 response get_file(const config &cfg, database &db, const request &req,
-                  const std::string &user, const std::string &id) {
-  if (db.query("SELECT 1 FROM files WHERE id = $1 AND user_id = $2", {id, user})
+                  const std::string &user, const std::string &id,
+                  file_response &download) {
+  if (db.query("SELECT 1 FROM files WHERE id=$1 AND user_id=$2", {id, user})
           .empty())
     throw api_error{status::not_found, "file not found"};
-  std::ifstream in(cfg.storage / id, std::ios::binary);
-  if (!in) {
-    db.query("DELETE FROM files WHERE id = $1 AND user_id = $2", {id, user});
-    throw api_error{status::not_found, "Файл удален на сервере"};
-  }
-  std::string data{std::istreambuf_iterator<char>(in), {}};
-  return reply(req, status::ok, std::move(data), "application/octet-stream");
+  boost::system::error_code ec;
+  download.body().open((cfg.storage / id).c_str(),
+                       boost::beast::file_mode::scan, ec);
+  if (ec)
+    throw std::runtime_error(ec.message());
+  download.version(req.version());
+  download.set(http::field::content_type, "application/octet-stream");
+  download.keep_alive(false);
+  download.prepare_payload();
+  return reply(req, status::ok, {});
 }
 
 response delete_file(const config &cfg, database &db, const request &req,
                      const std::string &user, const std::string &id) {
-  if (db.query("DELETE FROM files WHERE id = $1 AND user_id = $2 RETURNING id",
+  db.query("BEGIN");
+  if (db.query("DELETE FROM files WHERE id=$1 AND user_id=$2 RETURNING id",
                {id, user})
           .empty())
     throw api_error{status::not_found, "file not found"};
-  std::filesystem::remove(cfg.storage / id);
+  auto path = cfg.storage / id;
+  auto staged = cfg.storage / (id + ".deleted");
+  if (!fs::is_regular_file(path))
+    throw std::runtime_error("Missing storage file");
+  fs::rename(path, staged);
+  try {
+    db.query("COMMIT");
+  } catch (...) {
+    reconcile(cfg, staged);
+    throw;
+  }
+  std::error_code ec;
+  fs::remove(staged, ec);
+  if (ec)
+    std::cerr << "Deferred cleanup " << staged << ": " << ec.message() << '\n';
   return reply(req, status::ok, "{}");
 }
 
-response route(const config &cfg, const request &req) {
+response route(const config &cfg, const request &req, file_response &download,
+               const fs::path &upload) {
   database db(cfg.database_url);
   const std::string target(req.target());
   const auto method = req.method();
@@ -197,14 +245,15 @@ response route(const config &cfg, const request &req) {
     return log_in(db, req);
 
   const auto [user, login] = authorize(db, req);
+  std::lock_guard lock(storage_mutex);
   if (target == "/files" && method == http::verb::get)
     return list_files(cfg, db, req, user, login);
   if (target == "/files" && method == http::verb::post)
-    return add_file(cfg, db, req, user);
+    return add_file(cfg, db, req, user, upload);
   if (target.starts_with("/files/")) {
     const auto id = target.substr(7);
     if (method == http::verb::get)
-      return get_file(cfg, db, req, user, id);
+      return get_file(cfg, db, req, user, id, download);
     if (method == http::verb::delete_)
       return delete_file(cfg, db, req, user, id);
   }
@@ -217,9 +266,26 @@ response error(const request &req, status code, const std::string &message) {
 
 } // namespace
 
-response handle(const config &cfg, const request &req) {
+fs::path upload_path(const config &cfg) {
+  return cfg.storage / (random_hex() + ".upload");
+}
+
+void recover_storage(const config &cfg) {
+  for (const auto &entry : fs::directory_iterator(cfg.storage)) {
+    const auto &p = entry.path();
+    auto id = p.stem().string();
+    if ((p.extension() == ".upload" || p.extension() == ".deleted") &&
+        id.size() == 64 &&
+        id.find_first_not_of("0123456789abcdef") == std::string::npos &&
+        entry.is_regular_file())
+      reconcile(cfg, p);
+  }
+}
+
+response handle(const config &cfg, const request &req, file_response &download,
+                const fs::path &upload) {
   try {
-    return route(cfg, req);
+    return route(cfg, req, download, upload);
   } catch (const api_error &e) {
     return error(req, e.code, e.message);
   } catch (const json::exception &) {

@@ -1,15 +1,16 @@
 #include "crypto/random.hpp"
 
-#include <random>
+#include <sodium.h>
+#include <stdexcept>
 
 namespace crypto {
 
 bytes random_bytes(std::size_t count) {
-  std::random_device device;
+  if (sodium_init() < 0)
+    throw std::runtime_error("libsodium initialization failed");
   bytes result(count);
-  for (auto &value : result) {
-    value = static_cast<std::uint8_t>(device());
-  }
+  if (count)
+    randombytes_buf(result.data(), count);
   return result;
 }
 

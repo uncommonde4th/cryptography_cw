@@ -25,6 +25,9 @@ public:
   bytes encrypt(std::span<const std::uint8_t> data) const;
   bytes decrypt(std::span<const std::uint8_t> data) const;
 
+  // Process whole blocks without padding, advancing the feedback register.
+  bytes transform_blocks(std::span<const std::uint8_t> data, bool encrypting);
+
   std::future<bytes> encrypt_async(bytes data) const;
   std::future<bytes> decrypt_async(bytes data) const;
 
@@ -41,6 +44,7 @@ private:
   std::unique_ptr<cipher_mode> mode_;
   std::unique_ptr<padding> padding_;
   padding_kind padding_kind_;
+  mode_kind kind_;
   bytes iv_;
   std::uint64_t delta_ = 0;
   mutable std::atomic<std::size_t> zeros_padding_length_{0};

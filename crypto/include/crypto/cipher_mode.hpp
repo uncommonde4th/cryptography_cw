@@ -20,6 +20,9 @@ public:
                         std::span<const std::uint8_t> data) const = 0;
 };
 
+bytes advance_counter(std::span<const std::uint8_t> iv, std::uint64_t blocks,
+                      std::uint64_t step);
+
 std::unique_ptr<cipher_mode> make_mode(mode_kind kind, std::uint64_t delta);
 
 } // namespace crypto

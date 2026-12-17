@@ -25,7 +25,7 @@ cipher_context::cipher_context(std::unique_ptr<symmetric_cipher> cipher,
                                std::optional<bytes> iv,
                                std::vector<std::uint64_t> extra_params)
     : cipher_(std::move(cipher)), padding_(make_padding(padding)),
-      padding_kind_(padding) {
+      padding_kind_(padding), kind_(mode) {
   if (!cipher_) {
     throw std::invalid_argument("context: cipher is missing");
   }
@@ -68,6 +68,40 @@ bytes cipher_context::decrypt(std::span<const std::uint8_t> data) const {
   }
   return padding_->unpad(mode_->decrypt(*cipher_, iv_, data),
                          cipher_->block_size(), zeros_padding_length_);
+}
+
+bytes cipher_context::transform_blocks(std::span<const std::uint8_t> data,
+                                       bool encrypting) {
+  if (data.empty())
+    return {};
+  const auto size = cipher_->block_size();
+  if (data.size() % size)
+    throw std::invalid_argument("Incomplete block");
+  auto out = encrypting ? mode_->encrypt(*cipher_, iv_, data)
+                        : mode_->decrypt(*cipher_, iv_, data);
+  switch (kind_) {
+  case mode_kind::ecb:
+    break;
+  case mode_kind::cbc:
+  case mode_kind::cfb: {
+    const auto last =
+        (encrypting ? std::span<const std::uint8_t>(out) : data).last(size);
+    iv_.assign(last.begin(), last.end());
+    break;
+  }
+  case mode_kind::pcbc:
+  case mode_kind::ofb:
+    // PCBC feedback and the last OFB keystream block both equal P xor C.
+    for (std::size_t i = 0; i < size; ++i)
+      iv_[i] = data.last(size)[i] ^ out[out.size() - size + i];
+    break;
+  case mode_kind::ctr:
+  case mode_kind::random_delta:
+    iv_ = advance_counter(iv_, data.size() / size,
+                          kind_ == mode_kind::ctr ? 1 : delta_);
+    break;
+  }
+  return out;
 }
 
 std::future<bytes> cipher_context::encrypt_async(bytes data) const {

@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -28,13 +29,15 @@ public:
   bool consume_session_expired();
 
   std::vector<file_info> list_files();
-  std::string upload(const std::string &name, const crypto::bytes &data);
-  crypto::bytes download(const std::string &id);
+  std::string upload(const std::string &name,
+                     const std::filesystem::path &data);
+  void download(const std::string &id, const std::filesystem::path &path);
   void remove(const std::string &id);
 
 private:
   std::string send(boost::beast::http::verb method, const std::string &target,
-                   std::string body = {}, const std::string &file_name = {});
+                   std::string body = {}, const std::string &file_name = {},
+                   const std::filesystem::path &path = {});
 
   std::string host_;
   std::string port_;

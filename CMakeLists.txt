@@ -16,9 +16,18 @@ endif()
 
 find_package(Boost REQUIRED)
 find_package(Threads REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium)
 enable_testing()
 find_package(nlohmann_json REQUIRED)
 
 add_subdirectory(crypto)
 add_subdirectory(server)
 add_subdirectory(client)
+
+add_executable(crypto_tests tests/crypto_tests.cpp client/src/file_crypto.cpp)
+target_include_directories(crypto_tests PRIVATE client/src)
+target_link_libraries(crypto_tests PRIVATE crypto PkgConfig::SODIUM)
+foreach(test vectors delta files invalid legacy large)
+    add_test(NAME ${test} COMMAND crypto_tests ${test})
+endforeach()

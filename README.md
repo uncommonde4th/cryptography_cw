@@ -36,3 +36,10 @@ cmake --build build
 | GET | `/files/{id}` | |
 | DELETE | `/files/{id}` | |
 
+
+## Проверка
+
+```sh
+ctest --test-dir build --output-on-failure
+```
+

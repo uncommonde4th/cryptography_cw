@@ -1,6 +1,7 @@
 #include "crypto/cipher_mode.hpp"
 
 #include <algorithm>
+#include <boost/multiprecision/cpp_int.hpp>
 #include <stdexcept>
 
 #include "parallel.hpp"
@@ -26,13 +27,14 @@ bytes xor_blocks(span left, span right) {
   return result;
 }
 
-bytes make_counter(span iv, std::uint64_t offset) {
+using boost::multiprecision::uint128_t;
+bytes make_counter(span iv, uint128_t offset) {
   bytes counter(iv.begin(), iv.end());
   unsigned carry = 0;
   for (std::size_t i = 0; i < counter.size(); ++i) {
     const std::size_t position = counter.size() - 1 - i;
     const unsigned add =
-        i < 8 ? static_cast<unsigned>((offset >> (8 * i)) & 0xFFU) : 0U;
+        i < 16 ? static_cast<unsigned>((offset >> (8 * i)) & 0xFFU) : 0U;
     const unsigned sum = counter[position] + add + carry;
     counter[position] = static_cast<std::uint8_t>(sum & 0xFFU);
     carry = sum >> 8U;
@@ -214,7 +216,7 @@ public:
     bytes out(data.size());
     parallel_for(count, [&](std::size_t begin, std::size_t end) {
       for (std::size_t i = begin; i < end; ++i) {
-        const auto counter = make_counter(iv, i * step_);
+        const auto counter = make_counter(iv, uint128_t(i) * step_);
         store(
             out, i,
             xor_blocks(block_at(data, i, size), cipher.encrypt_block(counter)));
@@ -234,6 +236,10 @@ private:
 
 } // namespace
 
+bytes advance_counter(span iv, std::uint64_t blocks, std::uint64_t step) {
+  return make_counter(iv, uint128_t(blocks) * step);
+}
+
 std::unique_ptr<cipher_mode> make_mode(mode_kind kind, std::uint64_t delta) {
   switch (kind) {
   case mode_kind::ecb:
@@ -249,6 +255,8 @@ std::unique_ptr<cipher_mode> make_mode(mode_kind kind, std::uint64_t delta) {
   case mode_kind::ctr:
     return std::make_unique<counter_mode>(1);
   case mode_kind::random_delta:
+    if (!delta)
+      throw std::invalid_argument("Random Delta: zero step");
     return std::make_unique<counter_mode>(delta);
   }
   throw std::invalid_argument("mode: unknown kind");

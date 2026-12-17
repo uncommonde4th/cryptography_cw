@@ -19,7 +19,7 @@ namespace {
 
 asio::awaitable<http::response<http::string_body>>
 exchange(std::string host, std::string port,
-         http::request<http::string_body> request) {
+         http::request<http::string_body> request, std::filesystem::path path) {
   const auto executor = co_await asio::this_coro::executor;
   tcp::resolver resolver(executor);
   beast::tcp_stream stream(executor);
@@ -28,11 +28,47 @@ exchange(std::string host, std::string port,
       co_await resolver.async_resolve(host, port, asio::use_awaitable);
   stream.expires_after(std::chrono::seconds(30));
   co_await stream.async_connect(endpoints, asio::use_awaitable);
-  co_await http::async_write(stream, request, asio::use_awaitable);
+  stream.expires_after(std::chrono::seconds(60));
+  if (!path.empty() && request.method() == http::verb::post) {
+    http::request<http::file_body> upload;
+    upload.base() = request.base();
+    beast::error_code ec;
+    upload.body().open(path.c_str(), beast::file_mode::scan, ec);
+    if (ec)
+      throw std::runtime_error(ec.message());
+    upload.prepare_payload();
+    http::request_serializer<http::file_body> writer(upload);
+    while (!writer.is_done()) {
+      stream.expires_after(std::chrono::seconds(60));
+      co_await http::async_write_some(stream, writer, asio::use_awaitable);
+    }
+  } else {
+    co_await http::async_write(stream, request, asio::use_awaitable);
+  }
 
+  stream.expires_after(std::chrono::seconds(60));
   beast::flat_buffer buffer;
   http::response_parser<http::string_body> parser;
-  parser.body_limit(64 * 1024 * 1024);
+  const bool download = !path.empty() && request.method() == http::verb::get;
+  parser.body_limit(download ? UINT64_MAX : 64ULL * 1024 * 1024);
+  co_await http::async_read_header(stream, buffer, parser, asio::use_awaitable);
+  if (download && parser.get().result() == http::status::ok) {
+    http::response_parser<http::file_body> file(std::move(parser));
+    beast::error_code ec;
+    file.get().body().open(path.c_str(), beast::file_mode::write_new, ec);
+    if (ec)
+      throw std::runtime_error(ec.message());
+    while (!file.is_done()) {
+      stream.expires_after(std::chrono::seconds(60));
+      co_await http::async_read_some(stream, buffer, file, asio::use_awaitable);
+    }
+    file.get().body().file().close(ec);
+    if (ec)
+      throw std::runtime_error(ec.message());
+    co_return http::response<http::string_body>{http::status::ok, 11};
+  }
+  if (download && parser.content_length().value_or(UINT64_MAX) > 65536)
+    throw std::runtime_error("Invalid error response");
   co_await http::async_read(stream, buffer, parser, asio::use_awaitable);
   co_return parser.release();
 }
@@ -43,7 +79,8 @@ api_client::api_client(std::string host, std::string port)
     : host_(std::move(host)), port_(std::move(port)) {}
 
 std::string api_client::send(http::verb method, const std::string &target,
-                             std::string body, const std::string &file_name) {
+                             std::string body, const std::string &file_name,
+                             const std::filesystem::path &path) {
   http::request<http::string_body> request{method, target, 11};
   request.set(http::field::host, host_);
   if (!token_.empty())
@@ -56,7 +93,7 @@ std::string api_client::send(http::verb method, const std::string &target,
   asio::io_context context;
   http::response<http::string_body> response;
   std::exception_ptr failure;
-  asio::co_spawn(context, exchange(host_, port_, std::move(request)),
+  asio::co_spawn(context, exchange(host_, port_, std::move(request), path),
                  [&](std::exception_ptr e, auto result) {
                    failure = e;
                    if (!e)
@@ -123,15 +160,14 @@ std::vector<file_info> api_client::list_files() {
 }
 
 std::string api_client::upload(const std::string &name,
-                               const crypto::bytes &data) {
-  const auto body =
-      send(http::verb::post, "/files", {data.begin(), data.end()}, name);
+                               const std::filesystem::path &data) {
+  const auto body = send(http::verb::post, "/files", {}, name, data);
   return json::parse(body).at("id").get<std::string>();
 }
 
-crypto::bytes api_client::download(const std::string &id) {
-  const auto body = send(http::verb::get, "/files/" + id);
-  return {body.begin(), body.end()};
+void api_client::download(const std::string &id,
+                          const std::filesystem::path &path) {
+  send(http::verb::get, "/files/" + id, {}, {}, path);
 }
 
 void api_client::remove(const std::string &id) {
