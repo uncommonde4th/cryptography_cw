@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <future>
@@ -52,8 +53,12 @@ private:
   std::string current_login_;
   std::string upload_path_;
   std::string upload_key_;
+  bool show_upload_key_ = false;
+  bool store_key_on_computer_ = false;
+  std::uint64_t delta_ = 1;
   std::string download_directory_;
   std::string download_key_;
+  bool show_download_key_ = false;
   int algorithm_ = 0;
   int key_size_ = 2;
   int mode_ = 1;

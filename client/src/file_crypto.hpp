@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 #include "crypto/cipher_context.hpp"
@@ -11,7 +12,11 @@ struct encryption_settings {
   std::size_t key_size = 32;
   crypto::mode_kind mode = crypto::mode_kind::cbc;
   crypto::padding_kind padding = crypto::padding_kind::pkcs7;
+  std::uint64_t delta = 1;
 };
+
+std::string normalize_key_hex(const std::string &value,
+                              std::size_t expected_key_size);
 
 crypto::bytes encrypt_file(const crypto::bytes &plain, const std::string &key,
                            const encryption_settings &settings);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -23,9 +24,11 @@ public:
   void register_user(const std::string &login, const std::string &password);
   void log_in(const std::string &login, const std::string &password);
   void log_out();
+  bool session_expired() const;
+  bool consume_session_expired();
 
   std::vector<file_info> list_files();
-  void upload(const std::string &name, const crypto::bytes &data);
+  std::string upload(const std::string &name, const crypto::bytes &data);
   crypto::bytes download(const std::string &id);
   void remove(const std::string &id);
 
@@ -36,6 +39,8 @@ private:
   std::string host_;
   std::string port_;
   std::string token_;
+  std::chrono::steady_clock::time_point token_expires_at_{};
+  bool session_expired_ = false;
 };
 
 } // namespace client

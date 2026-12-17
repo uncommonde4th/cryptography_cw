@@ -96,7 +96,7 @@ response log_in(database &db, const request &req) {
     throw api_error{status::unauthorized, "wrong login or password"};
 
   const auto token = random_hex();
-  db.query("INSERT INTO tokens VALUES ($1, $2, now() + interval '24 hours')",
+  db.query("INSERT INTO tokens VALUES ($1, $2, now() + interval '1 hour')",
            {digest(token), rows[0][0]});
   return reply(req, status::ok, json{{"token", token}}.dump());
 }
@@ -115,15 +115,21 @@ std::pair<std::string, std::string> authorize(database &db,
   throw api_error{status::unauthorized, "authorization required"};
 }
 
-response list_files(database &db, const request &req, const std::string &user,
-                    const std::string &login) {
+response list_files(const config &cfg, database &db, const request &req,
+                    const std::string &user, const std::string &login) {
   auto files = json::array();
   for (const auto &file : db.query("SELECT id, name, size FROM files "
                                    "WHERE user_id = $1 ORDER BY name",
-                                   {user}))
+                                   {user})) {
+    if (!std::filesystem::is_regular_file(cfg.storage / file[0])) {
+      db.query("DELETE FROM files WHERE id = $1 AND user_id = $2",
+               {file[0], user});
+      continue;
+    }
     files.push_back({{"id", file[0]},
                      {"path", "/" + login + "/" + file[1]},
                      {"size", std::stoull(file[2])}});
+  }
   return reply(req, status::ok, files.dump());
 }
 
@@ -162,8 +168,10 @@ response get_file(const config &cfg, database &db, const request &req,
           .empty())
     throw api_error{status::not_found, "file not found"};
   std::ifstream in(cfg.storage / id, std::ios::binary);
-  if (!in)
-    throw std::runtime_error("stored file is missing: " + id);
+  if (!in) {
+    db.query("DELETE FROM files WHERE id = $1 AND user_id = $2", {id, user});
+    throw api_error{status::not_found, "Файл удален на сервере"};
+  }
   std::string data{std::istreambuf_iterator<char>(in), {}};
   return reply(req, status::ok, std::move(data), "application/octet-stream");
 }
@@ -190,7 +198,7 @@ response route(const config &cfg, const request &req) {
 
   const auto [user, login] = authorize(db, req);
   if (target == "/files" && method == http::verb::get)
-    return list_files(db, req, user, login);
+    return list_files(cfg, db, req, user, login);
   if (target == "/files" && method == http::verb::post)
     return add_file(cfg, db, req, user);
   if (target.starts_with("/files/")) {

@@ -71,7 +71,7 @@ std::optional<std::filesystem::path> file_browser::draw() {
 
   ImGui::TextWrapped("%s", current_.string().c_str());
   if (current_.has_parent_path() && current_.parent_path() != current_ &&
-      ImGui::Button("Вверх")) {
+      ImGui::Button("Назад")) {
     next = current_.parent_path();
   }
 

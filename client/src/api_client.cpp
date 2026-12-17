@@ -73,6 +73,8 @@ std::string api_client::send(http::verb method, const std::string &target,
 
   if (http::to_status_class(response.result()) !=
       http::status_class::successful) {
+    if (response.result() == http::status::unauthorized && !token_.empty())
+      session_expired_ = true;
     const auto error = json::parse(response.body(), nullptr, false);
     throw std::runtime_error(error.is_object()
                                  ? error.value("error", "request failed")
@@ -91,9 +93,27 @@ void api_client::log_in(const std::string &login, const std::string &password) {
   const auto body = send(http::verb::post, "/login",
                          json{{"login", login}, {"password", password}}.dump());
   token_ = json::parse(body).at("token").get<std::string>();
+  token_expires_at_ = std::chrono::steady_clock::now() + std::chrono::hours(1);
+  session_expired_ = false;
 }
 
-void api_client::log_out() { token_.clear(); }
+void api_client::log_out() {
+  token_.clear();
+  token_expires_at_ = {};
+  session_expired_ = false;
+}
+
+bool api_client::session_expired() const {
+  return !token_.empty() &&
+         token_expires_at_ != std::chrono::steady_clock::time_point{} &&
+         std::chrono::steady_clock::now() >= token_expires_at_;
+}
+
+bool api_client::consume_session_expired() {
+  const bool expired = session_expired_;
+  session_expired_ = false;
+  return expired;
+}
 
 std::vector<file_info> api_client::list_files() {
   std::vector<file_info> files;
@@ -102,8 +122,11 @@ std::vector<file_info> api_client::list_files() {
   return files;
 }
 
-void api_client::upload(const std::string &name, const crypto::bytes &data) {
-  send(http::verb::post, "/files", {data.begin(), data.end()}, name);
+std::string api_client::upload(const std::string &name,
+                               const crypto::bytes &data) {
+  const auto body =
+      send(http::verb::post, "/files", {data.begin(), data.end()}, name);
+  return json::parse(body).at("id").get<std::string>();
 }
 
 crypto::bytes api_client::download(const std::string &id) {
