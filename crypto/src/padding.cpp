@@ -13,11 +13,8 @@ std::size_t padding_length(std::size_t size, std::size_t block_size) {
 }
 
 std::size_t read_length(const bytes &data, std::size_t block_size) {
-  if (data.empty() || data.size() % block_size != 0) {
-    throw std::runtime_error("padding: data is not aligned to the block size");
-  }
   const std::size_t length = data.back();
-  if (length == 0 || length > block_size) {
+  if (length == 0 || length > block_size || length > data.size()) {
     throw std::runtime_error("padding: invalid padding length");
   }
   return length;
@@ -26,19 +23,26 @@ std::size_t read_length(const bytes &data, std::size_t block_size) {
 class zeros_padding final : public padding {
 public:
   bytes pad(bytes data, std::size_t block_size) const override {
-    if (data.size() % block_size != 0) {
-      data.resize(data.size() + padding_length(data.size(), block_size), 0);
-    }
+    data.resize(data.size() + padding_length(data.size(), block_size), 0);
     return data;
   }
 
-  bytes unpad(bytes data, std::size_t block_size) const override {
-    if (data.size() % block_size != 0) {
-      throw std::runtime_error(
-          "padding: data is not aligned to the block size");
+  bytes unpad(bytes data, std::size_t block_size,
+              std::size_t added) const override {
+    if (added != 0) {
+      if (added > data.size() ||
+          !std::all_of(data.end() - static_cast<std::ptrdiff_t>(added),
+                       data.end(),
+                       [](std::uint8_t value) { return value == 0; })) {
+        throw std::runtime_error("padding: invalid Zeros padding");
+      }
+      data.resize(data.size() - added);
+      return data;
     }
-    while (!data.empty() && data.back() == 0) {
+    std::size_t removed = 0;
+    while (!data.empty() && data.back() == 0 && removed < block_size) {
       data.pop_back();
+      ++removed;
     }
     return data;
   }
@@ -53,7 +57,10 @@ public:
     return data;
   }
 
-  bytes unpad(bytes data, std::size_t block_size) const override {
+  bytes unpad(bytes data, std::size_t block_size, std::size_t) const override {
+    if (data.empty()) {
+      return data;
+    }
     const auto length = read_length(data, block_size);
     const auto begin = data.end() - static_cast<std::ptrdiff_t>(length);
     if (!std::all_of(begin, data.end() - 1,
@@ -73,7 +80,10 @@ public:
     return data;
   }
 
-  bytes unpad(bytes data, std::size_t block_size) const override {
+  bytes unpad(bytes data, std::size_t block_size, std::size_t) const override {
+    if (data.empty()) {
+      return data;
+    }
     const auto length = read_length(data, block_size);
     const auto begin = data.end() - static_cast<std::ptrdiff_t>(length);
     if (!std::all_of(begin, data.end(), [length](std::uint8_t value) {
@@ -96,7 +106,10 @@ public:
     return data;
   }
 
-  bytes unpad(bytes data, std::size_t block_size) const override {
+  bytes unpad(bytes data, std::size_t block_size, std::size_t) const override {
+    if (data.empty()) {
+      return data;
+    }
     data.resize(data.size() - read_length(data, block_size));
     return data;
   }

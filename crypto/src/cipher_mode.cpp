@@ -26,52 +26,50 @@ bytes xor_blocks(span left, span right) {
   return result;
 }
 
-void add_to(bytes &value, span addend) {
+bytes make_counter(span iv, std::uint64_t offset) {
+  bytes counter(iv.begin(), iv.end());
   unsigned carry = 0;
-  for (std::size_t i = value.size(); i-- > 0;) {
-    const unsigned sum = value[i] + addend[i] + carry;
-    value[i] = static_cast<std::uint8_t>(sum);
+  for (std::size_t i = 0; i < counter.size(); ++i) {
+    const std::size_t position = counter.size() - 1 - i;
+    const unsigned add =
+        i < 8 ? static_cast<unsigned>((offset >> (8 * i)) & 0xFFU) : 0U;
+    const unsigned sum = counter[position] + add + carry;
+    counter[position] = static_cast<std::uint8_t>(sum & 0xFFU);
     carry = sum >> 8U;
   }
+  return counter;
 }
 
-bytes advance(span base, span step, std::uint64_t count) {
-  bytes result(base.begin(), base.end());
-  bytes addend(step.begin(), step.end());
-  for (; count != 0; count >>= 1U) {
-    if (count & 1U) {
-      add_to(result, addend);
-    }
-    add_to(addend, addend);
+std::size_t block_count(const symmetric_cipher &cipher, span data) {
+  if (data.size() % cipher.block_size() != 0) {
+    throw std::invalid_argument("mode: data size is not a multiple of block");
   }
-  return result;
+  return data.size() / cipher.block_size();
 }
 
 std::size_t block_count(const symmetric_cipher &cipher, span iv, span data) {
-  const auto size = cipher.block_size();
-  if (iv.size() != size || data.size() % size != 0) {
-    throw std::invalid_argument("mode: invalid iv or data size");
+  if (iv.size() != cipher.block_size()) {
+    throw std::invalid_argument("mode: iv must have the block size");
   }
-  return data.size() / size;
+  return block_count(cipher, data);
 }
 
 class ecb final : public cipher_mode {
 public:
-  bytes encrypt(const symmetric_cipher &cipher, span iv,
+  bytes encrypt(const symmetric_cipher &cipher, span,
                 span data) const override {
-    return run(cipher, iv, data, true);
+    return run(cipher, data, true);
   }
 
-  bytes decrypt(const symmetric_cipher &cipher, span iv,
+  bytes decrypt(const symmetric_cipher &cipher, span,
                 span data) const override {
-    return run(cipher, iv, data, false);
+    return run(cipher, data, false);
   }
 
 private:
-  static bytes run(const symmetric_cipher &cipher, span iv, span data,
-                   bool forward) {
+  static bytes run(const symmetric_cipher &cipher, span data, bool forward) {
     const auto size = cipher.block_size();
-    const auto count = block_count(cipher, iv, data);
+    const auto count = block_count(cipher, data);
     bytes out(data.size());
     parallel_for(count, [&](std::size_t begin, std::size_t end) {
       for (std::size_t i = begin; i < end; ++i) {
@@ -205,22 +203,21 @@ public:
   }
 };
 
-class ctr final : public cipher_mode {
+class counter_mode final : public cipher_mode {
 public:
+  explicit counter_mode(std::uint64_t step) : step_(step) {}
+
   bytes encrypt(const symmetric_cipher &cipher, span iv,
                 span data) const override {
     const auto size = cipher.block_size();
     const auto count = block_count(cipher, iv, data);
-    bytes one(size, 0);
-    one.back() = 1;
     bytes out(data.size());
     parallel_for(count, [&](std::size_t begin, std::size_t end) {
-      auto counter = advance(iv, one, begin);
       for (std::size_t i = begin; i < end; ++i) {
+        const auto counter = make_counter(iv, i * step_);
         store(
             out, i,
             xor_blocks(block_at(data, i, size), cipher.encrypt_block(counter)));
-        add_to(counter, one);
       }
     });
     return out;
@@ -230,50 +227,14 @@ public:
                 span data) const override {
     return encrypt(cipher, iv, data);
   }
-};
-
-class random_delta final : public cipher_mode {
-public:
-  explicit random_delta(span delta) : delta_(delta.begin(), delta.end()) {}
-
-  bytes encrypt(const symmetric_cipher &cipher, span iv,
-                span data) const override {
-    return run(cipher, iv, data, true);
-  }
-
-  bytes decrypt(const symmetric_cipher &cipher, span iv,
-                span data) const override {
-    return run(cipher, iv, data, false);
-  }
 
 private:
-  bytes run(const symmetric_cipher &cipher, span iv, span data,
-            bool forward) const {
-    const auto size = cipher.block_size();
-    const auto count = block_count(cipher, iv, data);
-    if (delta_.size() != size) {
-      throw std::invalid_argument("random delta: invalid delta size");
-    }
-    bytes out(data.size());
-    parallel_for(count, [&](std::size_t begin, std::size_t end) {
-      auto shift = advance(iv, delta_, begin);
-      for (std::size_t i = begin; i < end; ++i) {
-        const auto block = block_at(data, i, size);
-        store(out, i,
-              forward ? cipher.encrypt_block(xor_blocks(block, shift))
-                      : xor_blocks(cipher.decrypt_block(block), shift));
-        add_to(shift, delta_);
-      }
-    });
-    return out;
-  }
-
-  bytes delta_;
+  std::uint64_t step_;
 };
 
 } // namespace
 
-std::unique_ptr<cipher_mode> make_mode(mode_kind kind, span delta) {
+std::unique_ptr<cipher_mode> make_mode(mode_kind kind, std::uint64_t delta) {
   switch (kind) {
   case mode_kind::ecb:
     return std::make_unique<ecb>();
@@ -286,9 +247,9 @@ std::unique_ptr<cipher_mode> make_mode(mode_kind kind, span delta) {
   case mode_kind::ofb:
     return std::make_unique<ofb>();
   case mode_kind::ctr:
-    return std::make_unique<ctr>();
+    return std::make_unique<counter_mode>(1);
   case mode_kind::random_delta:
-    return std::make_unique<random_delta>(delta);
+    return std::make_unique<counter_mode>(delta);
   }
   throw std::invalid_argument("mode: unknown kind");
 }

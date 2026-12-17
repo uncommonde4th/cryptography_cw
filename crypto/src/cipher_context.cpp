@@ -1,6 +1,7 @@
 #include "crypto/cipher_context.hpp"
 
 #include <stdexcept>
+#include <vector>
 
 #include "crypto/random.hpp"
 #include "crypto/serpent.hpp"
@@ -20,39 +21,53 @@ std::unique_ptr<symmetric_cipher> make_cipher(algorithm kind) {
 
 cipher_context::cipher_context(std::unique_ptr<symmetric_cipher> cipher,
                                std::span<const std::uint8_t> key,
-                               mode_kind mode, padding_kind padding, bytes iv,
-                               bytes delta)
+                               mode_kind mode, padding_kind padding,
+                               std::optional<bytes> iv,
+                               std::vector<std::uint64_t> extra_params)
     : cipher_(std::move(cipher)), padding_(make_padding(padding)),
-      iv_(std::move(iv)), delta_(std::move(delta)) {
+      padding_kind_(padding) {
   if (!cipher_) {
     throw std::invalid_argument("context: cipher is missing");
   }
-  const auto size = cipher_->block_size();
-  if (iv_.empty()) {
-    iv_ = random_bytes(size);
-  }
-  if (delta_.empty()) {
-    delta_ = random_bytes(size);
-  }
-  if (iv_.size() != size || delta_.size() != size) {
-    throw std::invalid_argument("context: iv and delta must match block size");
-  }
   cipher_->set_key(key);
+
+  const auto size = cipher_->block_size();
+  if (size == 0 || size > 255) {
+    throw std::invalid_argument("context: unsupported block size");
+  }
+  if (mode != mode_kind::ecb) {
+    if (!iv || iv->size() != size) {
+      throw std::invalid_argument("context: iv of block size is required");
+    }
+    iv_ = std::move(*iv);
+  }
+  if (mode == mode_kind::random_delta) {
+    if (extra_params.empty()) {
+      throw std::invalid_argument("context: random delta requires delta");
+    }
+    delta_ = extra_params.front();
+  }
   mode_ = make_mode(mode, delta_);
 }
 
 bytes cipher_context::encrypt(std::span<const std::uint8_t> data) const {
   auto padded =
       padding_->pad(bytes(data.begin(), data.end()), cipher_->block_size());
+  if (padding_kind_ == padding_kind::zeros) {
+    zeros_padding_length_ = padded.size() - data.size();
+  }
   return mode_->encrypt(*cipher_, iv_, padded);
 }
 
 bytes cipher_context::decrypt(std::span<const std::uint8_t> data) const {
+  if (data.empty()) {
+    return {};
+  }
   if (data.size() % cipher_->block_size() != 0) {
     throw std::invalid_argument("context: invalid ciphertext size");
   }
   return padding_->unpad(mode_->decrypt(*cipher_, iv_, data),
-                         cipher_->block_size());
+                         cipher_->block_size(), zeros_padding_length_);
 }
 
 std::future<bytes> cipher_context::encrypt_async(bytes data) const {

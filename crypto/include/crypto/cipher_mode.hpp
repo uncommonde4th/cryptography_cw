@@ -20,7 +20,6 @@ public:
                         std::span<const std::uint8_t> data) const = 0;
 };
 
-std::unique_ptr<cipher_mode> make_mode(mode_kind kind,
-                                       std::span<const std::uint8_t> delta);
+std::unique_ptr<cipher_mode> make_mode(mode_kind kind, std::uint64_t delta);
 
 } // namespace crypto

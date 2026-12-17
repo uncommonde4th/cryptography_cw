@@ -12,7 +12,8 @@ public:
   virtual ~padding() = default;
 
   virtual bytes pad(bytes data, std::size_t block_size) const = 0;
-  virtual bytes unpad(bytes data, std::size_t block_size) const = 0;
+  virtual bytes unpad(bytes data, std::size_t block_size,
+                      std::size_t added) const = 0;
 };
 
 std::unique_ptr<padding> make_padding(padding_kind kind);

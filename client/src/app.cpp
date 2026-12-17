@@ -258,9 +258,6 @@ void app::draw_upload() {
   combo("Размер ключа", key_size_, key_sizes);
   combo("Режим", mode_, modes);
   combo("Набивка", padding_, paddings);
-  if (padding_ == 0) {
-    ImGui::TextDisabled("Zeros может обрезать нули в конце файла");
-  }
   ImGui::InputText("Ключ", &upload_key_, ImGuiInputTextFlags_Password);
 
   if (ImGui::Button("Зашифровать и загрузить")) {
