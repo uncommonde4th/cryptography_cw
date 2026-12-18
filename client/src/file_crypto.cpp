@@ -1,4 +1,4 @@
-#include "file_crypto.hpp"
+#include "client/file_crypto.hpp"
 
 #include <cctype>
 #include <sodium.h>
@@ -182,99 +182,30 @@ void encrypt_file(std::istream &in, std::ostream &out, std::uint64_t size,
 
 void decrypt_file(std::istream &in, std::ostream &out, const std::string &key) {
   auto header = read_exact(in, 8);
-  const auto version = header[3];
   require_valid(header[0] == 'C' && header[1] == 'W' && header[2] == 'F' &&
-                version >= '1' && version <= '4' && header[4] <= 1 &&
-                valid_key_size(header[5]) && header[6] <= 6 && header[7] <= 3);
+                header[3] == '4' && header[4] <= 1 && valid_key_size(header[5]) &&
+                header[6] <= 6 && header[7] <= 3);
   const auto algorithm = crypto::algorithm(header[4]);
   const auto mode = crypto::mode_kind(header[6]);
   const auto padding = crypto::padding_kind(header[7]);
   const auto derived = derive(key, read_exact(in, salt_size), header[5]);
-  auto verify = [&] {
-    auto check = read_exact(in, check_size);
-    if (sodium_memcmp(derived.check.data(), check.data(), check_size))
-      throw std::runtime_error("Неверный ключ");
-  };
-  if (version != '1')
-    verify();
-  auto number = [&](unsigned width) {
-    return bytes_to_u64(read_exact(in, width));
-  };
-  bool first = true;
-  do {
-    std::uint64_t length = 0;
-    if (version == '2') {
-      length = number(4);
-      require_valid(length <= chunk_size && (first || length));
-    }
-    auto iv = read_exact(in, block_size);
-    if (version >= '3')
-      length = number(version == '3' ? 4 : 8);
-    auto delta = number(8);
-    auto zeros = version == '4' ? block_size - length % block_size : number(1);
-    require_valid(zeros <= block_size);
-    if (version == '1')
-      verify();
-    crypto::cipher_context context(crypto::make_cipher(algorithm), derived.key,
-                                   mode, padding, iv, {delta});
-    auto unpad = crypto::make_padding(padding);
-    std::uint64_t total = 0, index = 0;
-    std::unique_ptr<crypto::symmetric_cipher> legacy_counter;
-    if (version != '4' && mode == crypto::mode_kind::random_delta) {
-      legacy_counter = crypto::make_cipher(algorithm);
-      legacy_counter->set_key(derived.key);
-    }
-    auto process = [&](bytes data, bool last) {
-      require_valid(!data.empty() && data.size() % block_size == 0);
-      bytes plain;
-      if (legacy_counter) {
-        // CWF1–3 truncated the offset before adding it to the IV.
-        plain.reserve(data.size());
-        for (size_t i = 0; i < data.size(); i += block_size) {
-          auto counter = crypto::advance_counter(iv, index++ * delta, 1);
-          auto mask = legacy_counter->encrypt_block(counter);
-          for (std::size_t j = 0; j < block_size; ++j)
-            plain.push_back(data[i + j] ^ mask[j]);
-        }
-      } else
-        plain = context.transform_blocks(data, false);
-      if (last)
-        plain = unpad->unpad(std::move(plain), block_size, zeros);
-      total += plain.size();
-      write_bytes(out, plain);
-    };
-    if (version == '4') {
-      auto remaining = length;
-      while (remaining >= chunk_size) {
-        process(read_exact(in, chunk_size), false);
-        remaining -= chunk_size;
-      }
-      process(read_exact(in, encrypted_chunk_size(remaining)), true);
-    } else if (version == '3') {
-      auto count = number(4);
-      require_valid(count > 0);
-      while (count--) {
-        auto size = number(4);
-        require_valid(size <= chunk_size);
-        process(read_exact(in, size), count == 0);
-      }
-    } else if (version == '2') {
-      process(read_exact(in, encrypted_chunk_size(length)), true);
-    } else {
-      bool last = false;
-      do {
-        bytes data(chunk_size);
-        in.read(reinterpret_cast<char *>(data.data()), chunk_size);
-        require_valid(!in.bad());
-        data.resize(in.gcount());
-        last = in.eof() || finished(in);
-        process(std::move(data), last);
-      } while (!last);
-    }
-    require_valid(version == '1' || total == length);
-    first = false;
-  } while (version == '2' && !finished(in));
-  require_valid(finished(in));
+  const auto check = read_exact(in, check_size);
+  if (sodium_memcmp(derived.check.data(), check.data(), check_size))
+    throw std::runtime_error("Неверный ключ");
+
+  auto iv = read_exact(in, block_size);
+  auto remaining = bytes_to_u64(read_exact(in, 8));
+  const auto delta = bytes_to_u64(read_exact(in, delta_size));
+  crypto::cipher_context context(crypto::make_cipher(algorithm), derived.key,
+                                 mode, padding, std::move(iv), {delta});
+  while (remaining >= chunk_size) {
+    write_bytes(out, context.transform_blocks(read_exact(in, chunk_size), false));
+    remaining -= chunk_size;
+  }
+  context.restore_zeros_padding_length(block_size - remaining % block_size);
+  const auto tail = context.decrypt(read_exact(in, encrypted_chunk_size(remaining)));
+  require_valid(tail.size() == remaining && finished(in));
+  write_bytes(out, tail);
 }
 
 bytes encrypt_file(const bytes &plain, const std::string &key,

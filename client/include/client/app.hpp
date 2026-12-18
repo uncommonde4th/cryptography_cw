@@ -8,8 +8,8 @@
 #include <string>
 #include <vector>
 
-#include "api_client.hpp"
-#include "file_browser.hpp"
+#include "client/api_client.hpp"
+#include "client/file_browser.hpp"
 
 namespace client {
 

@@ -1,4 +1,4 @@
-#include "app.hpp"
+#include "client/app.hpp"
 
 #include <algorithm>
 #include <array>
@@ -19,7 +19,7 @@
 #include <imgui.h>
 #include <misc/cpp/imgui_stdlib.h>
 
-#include "file_crypto.hpp"
+#include "client/file_crypto.hpp"
 
 namespace client {
 

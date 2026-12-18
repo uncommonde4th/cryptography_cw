@@ -1,4 +1,4 @@
-#include "database.hpp"
+#include "server/database.hpp"
 
 #include <stdexcept>
 

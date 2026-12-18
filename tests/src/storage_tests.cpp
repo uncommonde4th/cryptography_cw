@@ -1,5 +1,5 @@
-#include "database.hpp"
-#include "routes.hpp"
+#include "server/database.hpp"
+#include "server/routes.hpp"
 #include <fstream>
 #include <iostream>
 #include <sodium.h>
@@ -15,7 +15,6 @@ void check(bool value) {
 }
 } // namespace
 
-// Substitute only the database boundary. File operations and routes are real.
 namespace server {
 database::database(const std::string &) : connection_(nullptr, &PQfinish) {}
 std::vector<row> database::query(const std::string &sql,

@@ -1,4 +1,4 @@
-#include "routes.hpp"
+#include "server/routes.hpp"
 
 #include <algorithm>
 #include <iostream>
@@ -7,7 +7,7 @@
 #include <nlohmann/json.hpp>
 #include <sodium.h>
 
-#include "database.hpp"
+#include "server/database.hpp"
 
 namespace server {
 

@@ -1,4 +1,4 @@
-#include "file_crypto.hpp"
+#include "client/file_crypto.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -23,7 +23,6 @@ void rejects(auto call) {
   throw std::runtime_error("Invalid input accepted");
 }
 
-// Zero keys and zero plaintext, cross-checked with GNU Nettle.
 void vectors() {
   const char *expected[] = {
       "3620b17ae6a993d09618b8768266bae9", "a583ef976a292b406bbd5dc8256b0442",
@@ -95,32 +94,13 @@ void invalid() {
   auto data = encrypt_file(bytes(4097), key, {});
   rejects([&] { decrypt_file(data, std::string(64, '1')); });
   rejects([&] { decrypt_file(data, "00"); });
+  auto unknown = data;
+  unknown[3] = 0xff;
+  rejects([&] { decrypt_file(unknown, key); });
   data.push_back(1);
   rejects([&] { decrypt_file(data, key); });
   data.resize(data.size() - 2);
   rejects([&] { decrypt_file(data, key); });
-}
-
-void legacy() {
-  bytes input(17, 42);
-  auto packed = encrypt_file(input, key, {});
-  for (char version : {'1', '2', '3'}) {
-    bytes old(packed.begin(), packed.begin() + (version == '1' ? 24 : 32));
-    old[3] = version;
-    if (version == '2')
-      old.insert(old.end(), {0, 0, 0, 17});
-    old.insert(old.end(), packed.begin() + 32, packed.begin() + 48);
-    if (version == '3')
-      old.insert(old.end(), {0, 0, 0, 17});
-    old.insert(old.end(), packed.begin() + 56, packed.begin() + 64);
-    old.push_back(0);
-    if (version == '1')
-      old.insert(old.end(), packed.begin() + 24, packed.begin() + 32);
-    if (version == '3')
-      old.insert(old.end(), {0, 0, 0, 1, 0, 0, 0, 32});
-    old.insert(old.end(), packed.begin() + 64, packed.end());
-    check(decrypt_file(old, key) == input);
-  }
 }
 
 void large() {
@@ -168,8 +148,6 @@ int main(int argc, char **argv) {
       delta();
     else if (test == "invalid")
       invalid();
-    else if (test == "legacy")
-      legacy();
     else if (test == "large")
       large();
     else

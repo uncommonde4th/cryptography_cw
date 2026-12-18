@@ -9,8 +9,8 @@
 #include <boost/beast.hpp>
 #include <sodium.h>
 
-#include "database.hpp"
-#include "routes.hpp"
+#include "server/database.hpp"
+#include "server/routes.hpp"
 
 namespace asio = boost::asio;
 namespace beast = boost::beast;

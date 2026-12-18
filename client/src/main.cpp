@@ -6,7 +6,7 @@
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
 
-#include "app.hpp"
+#include "client/app.hpp"
 
 int main() {
   if (!glfwInit()) {
